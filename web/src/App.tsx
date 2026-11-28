@@ -278,7 +278,7 @@ const deriveChangeLine = (event: EventItem) => {
   if (message.includes('->')) {
     return message
   }
-  const regex = /from\\s+(.+?)\\s+to\\s+(.+)/iu
+  const regex = /from\s+(.+?)\s+to\s+(.+)/iu
   const match = regex.exec(message)
   if (match) {
     return `${match[1]} → ${match[2]}`
@@ -311,7 +311,7 @@ const deriveAlertChangeLine = (alert: AlertItem) => {
   if (message.includes('->')) {
     return message
   }
-  const regex = /from\\s+(.+?)\\s+to\\s+(.+)/iu
+  const regex = /from\s+(.+?)\s+to\s+(.+)/iu
   const match = regex.exec(message)
   if (match) {
     return `${match[1]} → ${match[2]}`
