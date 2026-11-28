@@ -1,6 +1,7 @@
 import type { CSSProperties } from 'react'
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import { List, useDynamicRowHeight } from 'react-window'
+import { parseJson, readJson } from './json'
 import logoUrl from './assets/logo.svg'
 import './App.css'
 
@@ -109,7 +110,7 @@ const PAGE_SIZE = 20
 const fetchContainers = async (): Promise<Container[] | null> => {
   const res = await fetch('/api/containers')
   if (!res.ok) return null
-  return (await res.json()) as Container[]
+  return readJson<Container[]>(res)
 }
 type ViewMode = 'containers' | 'events' | 'alerts'
 
@@ -240,14 +241,14 @@ const shortId = (val: string, max = 12) => {
 
 const toTitle = (val: string) => {
   if (!val) return ''
-  return val.replace(/[_-]+/g, ' ').replace(/\s+/g, ' ').trim().toUpperCase()
+  return val.replaceAll(/[_-]+/gu, ' ').replaceAll(/\s+/gu, ' ').trim().toUpperCase()
 }
 
 const singleWord = (val: string) => {
   if (!val) return ''
   const cleaned = val.trim()
   if (!cleaned) return ''
-  return /\s/.test(cleaned) ? '' : cleaned
+  return /\s/u.test(cleaned) ? '' : cleaned
 }
 
 const deriveEventTitle = (event: EventItem) => {
@@ -266,7 +267,7 @@ const deriveChangeLine = (event: EventItem) => {
   const message = event.message || ''
   if (!message) return ''
   if (event.reason.toLowerCase() === 'rename' || event.type.toLowerCase() === 'renamed') {
-    const renamed = /^container renamed\s+(.+?)\s*->\s*(.+)$/i.exec(message)
+    const renamed = /^container renamed\s+(.+?)\s*->\s*(.+)$/iu.exec(message)
     if (renamed) {
       return `${renamed[1]} → ${renamed[2]}`
     }
@@ -277,7 +278,7 @@ const deriveChangeLine = (event: EventItem) => {
   if (message.includes('->')) {
     return message
   }
-  const regex = /from\\s+(.+?)\\s+to\\s+(.+)/i
+  const regex = /from\\s+(.+?)\\s+to\\s+(.+)/iu
   const match = regex.exec(message)
   if (match) {
     return `${match[1]} → ${match[2]}`
@@ -310,7 +311,7 @@ const deriveAlertChangeLine = (alert: AlertItem) => {
   if (message.includes('->')) {
     return message
   }
-  const regex = /from\\s+(.+?)\\s+to\\s+(.+)/i
+  const regex = /from\\s+(.+?)\\s+to\\s+(.+)/iu
   const match = regex.exec(message)
   if (match) {
     return `${match[1]} → ${match[2]}`
@@ -327,9 +328,11 @@ const deriveAlertContainerLine = (alert: AlertItem) => {
 const parseAlertRestartCount = (alert: AlertItem) => {
   if (!alert.details) return null
   try {
-    const parsed = JSON.parse(alert.details) as { restart_count?: number }
-    if (typeof parsed.restart_count !== 'number' || parsed.restart_count <= 0) return null
-    return parsed.restart_count
+    const parsed: unknown = JSON.parse(alert.details)
+    if (typeof parsed !== 'object' || parsed === null || !('restart_count' in parsed)) return null
+    const count = parsed.restart_count
+    if (typeof count !== 'number' || count <= 0) return null
+    return count
   } catch {
     return null
   }
@@ -380,14 +383,14 @@ export default function App() {
     const services = filtered.filter((item) => item.role !== 'task')
     const tasks = filtered.filter((item) => item.role === 'task')
 
-    const sortedServices = [...services].sort((a, b) => {
+    const sortedServices = services.toSorted((a, b) => {
       const aRank = isContainerBroken(a) ? 0 : 1
       const bRank = isContainerBroken(b) ? 0 : 1
       if (aRank !== bRank) return aRank - bRank
       return a.name.localeCompare(b.name)
     })
 
-    const sortedTasks = [...tasks].sort((a, b) => {
+    const sortedTasks = tasks.toSorted((a, b) => {
       const aRank = isContainerBroken(a) ? 0 : 1
       const bRank = isContainerBroken(b) ? 0 : 1
       if (aRank !== bRank) return aRank - bRank
@@ -414,14 +417,14 @@ export default function App() {
       }))
 
       const beforeId = pages[name]?.beforeId
-      const query = new URLSearchParams({
+      const params = new URLSearchParams({
         limit: PAGE_SIZE.toString(),
       })
-      if (beforeId) {
-        query.set('before_id', beforeId.toString())
+      if (beforeId !== undefined) {
+        params.set('before_id', beforeId.toString())
       }
 
-      const res = await fetch(`/api/containers/${name}/events?${query.toString()}`)
+      const res = await fetch(`/api/containers/${name}/events?${params.toString()}`)
       if (!res.ok) {
         setPages((prev) => ({
           ...prev,
@@ -429,7 +432,7 @@ export default function App() {
         }))
         return
       }
-      const payload = (await res.json()) as EventListResponse | EventItem[]
+      const payload = await readJson<EventListResponse | EventItem[]>(res)
       const data = Array.isArray(payload) ? payload : payload.items
       const total = Array.isArray(payload) ? data.length : payload.total
       setEvents((prev) => ({
@@ -440,7 +443,7 @@ export default function App() {
       setPages((prev) => ({
         ...prev,
         [name]: {
-          beforeId: data.length ? data[data.length - 1].id : beforeId,
+          beforeId: data.at(-1)?.id ?? beforeId,
           loading: false,
           done: data.length < PAGE_SIZE,
         },
@@ -457,26 +460,26 @@ export default function App() {
       loading: true,
     }))
     const beforeId = allEventsPage.beforeId
-    const query = new URLSearchParams({
+    const params = new URLSearchParams({
       limit: PAGE_SIZE.toString(),
     })
-    if (beforeId) {
-      query.set('before_id', beforeId.toString())
+    if (beforeId !== undefined) {
+      params.set('before_id', beforeId.toString())
     }
     try {
-      const res = await fetch(`/api/events?${query.toString()}`)
+      const res = await fetch(`/api/events?${params.toString()}`)
       if (!res.ok) {
         setAllEventsError('Unable to load events. Check connection and retry.')
         setAllEventsPage((prev) => ({ ...prev, loading: false, done: true }))
         return
       }
-      const payload = (await res.json()) as EventListResponse | EventItem[]
+      const payload = await readJson<EventListResponse | EventItem[]>(res)
       const data = Array.isArray(payload) ? payload : payload.items
       const total = Array.isArray(payload) ? data.length : payload.total
       setAllEvents((prev) => [...prev, ...data])
       setAllEventsTotal(total)
       setAllEventsPage({
-        beforeId: data.length ? data[data.length - 1].id : beforeId,
+        beforeId: data.at(-1)?.id ?? beforeId,
         loading: false,
         done: data.length < PAGE_SIZE,
       })
@@ -494,26 +497,26 @@ export default function App() {
       loading: true,
     }))
     const beforeId = alertsPage.beforeId
-    const query = new URLSearchParams({
+    const params = new URLSearchParams({
       limit: PAGE_SIZE.toString(),
     })
-    if (beforeId) {
-      query.set('before_id', beforeId.toString())
+    if (beforeId !== undefined) {
+      params.set('before_id', beforeId.toString())
     }
     try {
-      const res = await fetch(`/api/alerts?${query.toString()}`)
+      const res = await fetch(`/api/alerts?${params.toString()}`)
       if (!res.ok) {
         setAlertsError('Unable to load alerts. Check connection and retry.')
         setAlertsPage((prev) => ({ ...prev, loading: false, done: true }))
         return
       }
-      const payload = (await res.json()) as AlertListResponse | AlertItem[]
+      const payload = await readJson<AlertListResponse | AlertItem[]>(res)
       const data = Array.isArray(payload) ? payload : payload.items
       const total = Array.isArray(payload) ? data.length : payload.total
       setAlerts((prev) => [...prev, ...data])
       setAlertsTotal(total)
       setAlertsPage({
-        beforeId: data.length ? data[data.length - 1].id : beforeId,
+        beforeId: data.at(-1)?.id ?? beforeId,
         loading: false,
         done: data.length < PAGE_SIZE,
       })
@@ -548,9 +551,9 @@ export default function App() {
     const wsProtocol = window.location.protocol === 'https:' ? 'wss' : 'ws'
     const ws = new WebSocket(`${wsProtocol}://${window.location.host}/api/events/stream`)
 
-    ws.onmessage = (event) => {
+    ws.addEventListener('message', (event: MessageEvent<unknown>) => {
       if (typeof event.data !== 'string') return
-      const update = JSON.parse(event.data) as EventUpdate
+      const update = parseJson<EventUpdate>(event.data)
       if (!update.container.present) {
         const name = update.container.name
         setContainers((prev) => prev.filter((item) => item.name !== name))
@@ -632,7 +635,7 @@ export default function App() {
           setAlertsTotal((prev) => prev + 1)
         }
       }
-    }
+    })
 
     return () => {
       ws.close()
@@ -909,7 +912,7 @@ function ContainerRow({
                 <div className="started-time">
                   Started: {formatRelativeTime(container.started_at)}
                 </div>
-                {wentBad && <div className="started-time">Went bad: {wentBad}</div>}
+                {wentBad !== null && <div className="started-time">Went bad: {wentBad}</div>}
               </>
             )}
           </div>
@@ -962,7 +965,9 @@ function ContainerRow({
             </div>
             <div>
               <h3>Capabilities</h3>
-              <p className="caps">{container.caps.length ? container.caps.join(', ') : 'none'}</p>
+              <p className="caps">
+                {container.caps.length > 0 ? container.caps.join(', ') : 'none'}
+              </p>
             </div>
             {container.healthcheck && (
               <div>
@@ -1045,7 +1050,7 @@ function AllEventsFeed({ events, total, page, onLoadMore, error, onRetry }: AllE
   const [listSize, setListSize] = useState({ width: 0, maxHeight: 0 })
   const handleItemsRendered = useCallback(
     ({ stopIndex }: { stopIndex: number }) => {
-      if (page.loading || page.done || error) return
+      if (page.loading || page.done || error !== null) return
       if (stopIndex >= events.length - 4) {
         void onLoadMore()
       }
@@ -1140,7 +1145,7 @@ function AllEventsFeed({ events, total, page, onLoadMore, error, onRetry }: AllE
         )}
         {page.loading && <div className="loading loading-overlay">Loading more events…</div>}
       </div>
-      {error && (
+      {error !== null && (
         <div className="error-state">
           <p>{error}</p>
           <button className="retry-button" type="button" onClick={onRetry}>
@@ -1148,7 +1153,7 @@ function AllEventsFeed({ events, total, page, onLoadMore, error, onRetry }: AllE
           </button>
         </div>
       )}
-      {page.done && !error && events.length === 0 && (
+      {page.done && error === null && events.length === 0 && (
         <div className="empty">No events recorded yet.</div>
       )}
     </div>
@@ -1174,7 +1179,7 @@ function AllAlertsFeed({ alerts, total, page, onLoadMore, error, onRetry }: AllA
   const [listSize, setListSize] = useState({ width: 0, maxHeight: 0 })
   const handleItemsRendered = useCallback(
     ({ stopIndex }: { stopIndex: number }) => {
-      if (page.loading || page.done || error) return
+      if (page.loading || page.done || error !== null) return
       if (stopIndex >= alerts.length - 4) {
         void onLoadMore()
       }
@@ -1269,7 +1274,7 @@ function AllAlertsFeed({ alerts, total, page, onLoadMore, error, onRetry }: AllA
         )}
         {page.loading && <div className="loading loading-overlay">Loading more alerts…</div>}
       </div>
-      {error && (
+      {error !== null && (
         <div className="error-state">
           <p>{error}</p>
           <button className="retry-button" type="button" onClick={onRetry}>
@@ -1277,7 +1282,7 @@ function AllAlertsFeed({ alerts, total, page, onLoadMore, error, onRetry }: AllA
           </button>
         </div>
       )}
-      {page.done && !error && alerts.length === 0 && (
+      {page.done && error === null && alerts.length === 0 && (
         <div className="empty">No alerts recorded yet.</div>
       )}
     </div>
@@ -1439,7 +1444,8 @@ function AlertRow({
   let message = alert.type.toLowerCase() === 'failure_no_restart' ? 'Task failed' : alert.message
   if (alert.type === 'restart_loop') {
     const count = parseAlertRestartCount(alert)
-    message = count ? `Restart loop detected (${String(count)} restarts)` : 'Restart loop detected'
+    message =
+      count === null ? 'Restart loop detected' : `Restart loop detected (${String(count)} restarts)`
   }
   return (
     <div
